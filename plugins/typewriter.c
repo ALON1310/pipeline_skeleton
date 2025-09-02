@@ -2,11 +2,16 @@
 #include <string.h>
 #include "plugin_common.h"
 
+/* Transform: identity with a prefix "[typed] " */
 static const char* plugin_transform(const char* input) {
-    // TODO: implement transformation. For now: return a duplicate (pass-through).
     if (!input) return NULL;
-    char* dup = strdup(input);
-    return dup; // ownership passes along pipeline in real implementation
+    const char* prefix = "[typed] ";
+    size_t n1 = strlen(prefix), n2 = strlen(input);
+    char* out = (char*)malloc(n1 + n2 + 1);
+    if (!out) return NULL;
+    memcpy(out, prefix, n1);
+    memcpy(out + n1, input, n2 + 1);
+    return out;
 }
 
 __attribute__((visibility("default")))

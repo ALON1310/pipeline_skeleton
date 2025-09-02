@@ -2,11 +2,10 @@
 #include <string.h>
 #include "plugin_common.h"
 
+/* Transform: just duplicate (identity) */
 static const char* plugin_transform(const char* input) {
-    // TODO: implement transformation. For now: return a duplicate (pass-through).
     if (!input) return NULL;
-    char* dup = strdup(input);
-    return dup; // ownership passes along pipeline in real implementation
+    return strdup(input);
 }
 
 __attribute__((visibility("default")))

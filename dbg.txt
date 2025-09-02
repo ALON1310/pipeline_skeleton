@@ -1,0 +1,67 @@
+[DBG] q=8, n_plugins=2
+[DBG] dlopen plugins/uppercaser.so
+[DBG] uppercaser ready
+[DBG] dlopen plugins/logger.so
+[DBG] logger ready
+[DBG] opened analyzer.log (append)
+[DBG] stdin line (6): 'hello
+'
+[DBG] run_once input: 'hello
+'
+[DBG] -> place into uppercaser
+[DBG] <- wait from uppercaser: '(null)'
+[DBG] -> place into logger
+[DBG] <- wait from logger: '(null)'
+[DBG] wrote to analyzer.log (0 bytes)
+[DBG] run_once input: 'hello
+'
+[DBG] -> place into uppercaser
+[DBG] <- wait from uppercaser: '(null)'
+[DBG] -> place into logger
+[DBG] <- wait from logger: '(null)'
+[DBG] wrote to analyzer.log (0 bytes)
+make: *** [Makefile:128: run_integration] Error 1
+[DBG] q=8, n_plugins=2
+[DBG] dlopen plugins/uppercaser.so
+[DBG] uppercaser ready
+[DBG] dlopen plugins/logger.so
+[DBG] logger ready
+[DBG] opened analyzer.log (append)
+[DBG] stdin line (6): 'hello
+'
+[DBG] run_once input: 'hello
+'
+[DBG] -> place into uppercaser
+[DBG] <- wait from uppercaser: '(null)'
+[DBG] -> place into logger
+[DBG] <- wait from logger: '(null)'
+[DBG] wrote to analyzer.log (0 bytes)
+[DBG] run_once input: 'hello
+'
+[DBG] -> place into uppercaser
+[DBG] <- wait from uppercaser: '(null)'
+[DBG] -> place into logger
+[DBG] <- wait from logger: '(null)'
+[DBG] wrote to analyzer.log (0 bytes)
+[DBG] q=8, n_plugins=2
+[DBG] dlopen plugins/uppercaser.so
+[DBG] uppercaser ready
+[DBG] dlopen plugins/logger.so
+[DBG] logger ready
+[DBG] opened analyzer.log (append)
+[DBG] stdin line (6): 'hello
+'
+[DBG] run_once input: 'hello
+'
+[DBG] -> place into uppercaser
+[DBG] <- wait from uppercaser: '(null)'
+[DBG] -> place into logger
+[DBG] <- wait from logger: '(null)'
+[DBG] wrote to analyzer.log (0 bytes)
+[DBG] run_once input: 'hello
+'
+[DBG] -> place into uppercaser
+[DBG] <- wait from uppercaser: '(null)'
+[DBG] -> place into logger
+[DBG] <- wait from logger: '(null)'
+[DBG] wrote to analyzer.log (0 bytes)

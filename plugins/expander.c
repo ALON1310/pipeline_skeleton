@@ -2,11 +2,18 @@
 #include <string.h>
 #include "plugin_common.h"
 
+/* Transform: duplicate each char (e.g., "abc" -> "aabbcc") */
 static const char* plugin_transform(const char* input) {
-    // TODO: implement transformation. For now: return a duplicate (pass-through).
     if (!input) return NULL;
-    char* dup = strdup(input);
-    return dup; // ownership passes along pipeline in real implementation
+    size_t n = strlen(input);
+    char* out = (char*)malloc(2 * n + 1);
+    if (!out) return NULL;
+    for (size_t i = 0; i < n; ++i) {
+        out[2*i]     = input[i];
+        out[2*i + 1] = input[i];
+    }
+    out[2*n] = '\0';
+    return out;
 }
 
 __attribute__((visibility("default")))

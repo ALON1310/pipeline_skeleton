@@ -1,79 +1,106 @@
-/*
- * Skeleton common plugin infrastructure.
- * This version is intentionally minimal; fill in full threading/queue logic.
- */
-#include <stdio.h>
+// plugins/plugin_common.c
+#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+
 #include "plugin_common.h"
+#include "plugins/sync/consumer_producer.h"
+#include "plugins/sync/monitor.h"
 
-static consumer_producer_t g_queue;      // single queue per .so in this skeleton
-static plugin_context_t g_ctx = {
-    .name = NULL,
-    .queue = &g_queue,
-    .consumer_thread = 0,
-    .next_place_work = NULL,
-    .process_function = NULL,
-    .initialized = 0,
-    .finished = 0
-};
+/* Transform function signature provided by each plugin */
+typedef const char* (*transform_fn_t)(const char*);
 
-void log_error(plugin_context_t* context, const char* message) {
-    fprintf(stderr, "[ERROR][%s] %s\n", context && context->name ? context->name : "plugin", message);
-}
+/* ---------- Per-plugin (.so) internal state ---------- */
+static consumer_producer_t in_q;   /* queue of char* (malloc'd) inputs  */
+static consumer_producer_t out_q;  /* queue of char* (malloc'd) outputs */
+static pthread_t            worker;
+static transform_fn_t       g_transform = NULL;
+static char                 g_name[32] = {0};
+static int                  g_initialized = 0;
 
-void log_info(plugin_context_t* context, const char* message) {
-    fprintf(stderr, "[INFO][%s] %s\n", context && context->name ? context->name : "plugin", message);
-}
-
-void* plugin_consumer_thread(void* arg) {
+/* ---------- Worker thread: input -> transform -> output ---------- */
+static void* worker_main(void* arg) {
     (void)arg;
-    // TODO: pop strings from queue, process, forward to next_place_work, handle <END>
-    // In skeleton we just mark finished immediately.
-    g_ctx.finished = 1;
+    for (;;) {
+        char* in = consumer_producer_get(&in_q);   /* blocks */
+        if (in == NULL) break;                     /* finished & drained */
+
+        const char* out = g_transform ? g_transform(in) : NULL;
+
+        if (out) {
+            consumer_producer_put(&out_q, out);    /* ownership passes */
+        } else {
+            char* empty = (char*)malloc(1);
+            if (empty) { empty[0] = '\0'; consumer_producer_put(&out_q, empty); }
+            else { consumer_producer_put(&out_q, ""); }
+        }
+        free(in); /* allocated in plugin_place_work */
+    }
+    consumer_producer_signal_finished(&out_q);
     return NULL;
 }
 
-// Exported API
-const char* plugin_get_name(void) {
-    return g_ctx.name ? g_ctx.name : "unknown";
-}
+/* ---------- Public API provided by this .so (except plugin_init) ---------- */
 
-const char* common_plugin_init(const char* (*process_function)(const char*),
-                               const char* name,
-                               int queue_size) {
-    g_ctx.name = name;
-    g_ctx.process_function = process_function;
-    g_ctx.initialized = 1;
-    g_ctx.finished = 0;
+__attribute__((visibility("default")))
+const char* common_plugin_init(transform_fn_t tf, const char* name, int queue_size) {
+    if (g_initialized) return NULL;
+    if (!tf || !name || queue_size <= 0) return "invalid arguments";
 
-    const char* err = consumer_producer_init(&g_queue, queue_size);
+    const char* err = consumer_producer_init(&in_q, queue_size);
     if (err) return err;
 
-    // In a full implementation, create the consumer thread here.
-    // pthread_create(&g_ctx.consumer_thread, NULL, plugin_consumer_thread, &g_ctx);
+    err = consumer_producer_init(&out_q, queue_size);
+    if (err) { consumer_producer_destroy(&in_q); return err; }
+
+    g_transform = tf;
+    snprintf(g_name, sizeof(g_name), "%s", name);
+
+    if (pthread_create(&worker, NULL, worker_main, NULL) != 0) {
+        consumer_producer_destroy(&in_q);
+        consumer_producer_destroy(&out_q);
+        return "pthread_create failed";
+    }
+
+    g_initialized = 1;
+    return NULL; /* success */
+}
+
+__attribute__((visibility("default")))
+const char* plugin_place_work(const char* s) {
+    if (!g_initialized) return "not initialized";
+    if (!s) s = "";
+    size_t n = strlen(s);
+    char* dup = (char*)malloc(n + 1);
+    if (!dup) return "oom";
+    memcpy(dup, s, n + 1);
+
+    const char* err = consumer_producer_put(&in_q, dup);
+    if (err) { free(dup); return err; }
     return NULL;
 }
 
-const char* plugin_fini(void) {
-    // In a full implementation, join the thread and destroy queue.
-    // if (g_ctx.consumer_thread) pthread_join(g_ctx.consumer_thread, NULL);
-    consumer_producer_destroy(&g_queue);
-    g_ctx.initialized = 0;
-    return NULL;
-}
-
-const char* plugin_place_work(const char* str) {
-    // In the skeleton we accept the string and ignore it to avoid leaks; real code should enqueue.
-    (void)str;
-    return NULL;
-}
-
-void plugin_attach(const char* (*next_place_work)(const char*)) {
-    g_ctx.next_place_work = next_place_work;
-}
-
+__attribute__((visibility("default")))
 const char* plugin_wait_finished(void) {
-    // In full impl, wait until queue drained & thread finished. Here: immediate success.
+    if (!g_initialized) return NULL;
+    char* out = consumer_producer_get(&out_q); /* may block */
+    return out; /* caller takes ownership */
+}
+
+__attribute__((visibility("default")))
+const char* plugin_fini(void) {
+    if (!g_initialized) return NULL;
+
+    consumer_producer_signal_finished(&in_q);
+    pthread_join(worker, NULL);
+
+    consumer_producer_destroy(&in_q);
+    consumer_producer_destroy(&out_q);
+
+    g_transform   = NULL;
+    g_name[0]     = '\0';
+    g_initialized = 0;
     return NULL;
 }

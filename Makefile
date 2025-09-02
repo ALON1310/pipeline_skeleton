@@ -1,117 +1,102 @@
-# ====== Toolchain & Flags ======
-CC      ?= gcc
-CFLAGS  := -std=c11 -Wall -Wextra -O0 -g -I. -D_POSIX_C_SOURCE=200809L
-LIBS    := -lcheck -lm -lsubunit -lpthread -ldl
+CC      = cc
+CFLAGS  = -std=c11 -Wall -Wextra -O0 -g -I. -Iplugins -D_POSIX_C_SOURCE=200809L
+LIBS_TEST = -lcheck -lm -lsubunit -lpthread -ldl
+LIBS_APP  = -lpthread -ldl -lm
 
-# ====== Layout ======
-CORE    := plugins
-SYNC    := $(CORE)/sync
-TESTDIR := test-scripts/tests
-
-# Core sources shared by most tests (monitor + queue + plugin glue)
-CORE_SRCS := $(SYNC)/monitor.c $(SYNC)/consumer_producer.c $(CORE)/plugin_common.c
-
-# ====== PHONY ======
-.PHONY: all clean deps \
-        run_monitor run_queue run_busy run_highfreq run_lateput run_longline run_fullshutdown \
-        run_upper run_rotator run_flipper run_integration
-
-all: run_monitor run_queue
-
-# ====== Optional: install test deps inside container ======
-deps:
-	@echo "Installing test dependencies (check, libsubunit)..."
-	apt-get update && apt-get install -y check libsubunit-dev
-
-# ====== 1) monitor ======
-test_monitor: $(TESTDIR)/test_monitor.c $(SYNC)/monitor.c
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_monitor.c $(SYNC)/monitor.c $(LIBS)
-
+# ---------------- Unit Tests ----------------
 run_monitor: test_monitor
 	./test_monitor
-
-# ====== 2) queue (consumer/producer) ======
-test_consumer_producer: $(TESTDIR)/test_consumer_producer.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_consumer_producer.c $(CORE_SRCS) $(LIBS)
+test_monitor: test-scripts/tests/test_monitor.c plugins/sync/monitor.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
 run_queue: test_consumer_producer
 	./test_consumer_producer
-
-# ====== 3) busy wait ======
-test_busy_wait: $(TESTDIR)/test_busy_wait.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_busy_wait.c $(CORE_SRCS) $(LIBS)
+test_consumer_producer: test-scripts/tests/test_consumer_producer.c plugins/sync/monitor.c plugins/sync/consumer_producer.c plugins/plugin_common.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
 run_busy: test_busy_wait
 	./test_busy_wait
-
-# ====== 4) high frequency load ======
-test_high_freq: $(TESTDIR)/test_high_freq.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_high_freq.c $(CORE_SRCS) $(LIBS)
+test_busy_wait: test-scripts/tests/test_busy_wait.c plugins/sync/monitor.c plugins/sync/consumer_producer.c plugins/plugin_common.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
 run_highfreq: test_high_freq
 	./test_high_freq
-
-# ====== 5) late put after finish ======
-test_late_put_after_finish: $(TESTDIR)/test_late_put_after_finish.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_late_put_after_finish.c $(CORE_SRCS) $(LIBS)
+test_high_freq: test-scripts/tests/test_high_freq.c plugins/sync/monitor.c plugins/sync/consumer_producer.c plugins/plugin_common.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
 run_lateput: test_late_put_after_finish
 	./test_late_put_after_finish
-
-# ====== 6) long line (~1MiB) ======
-test_long_line: $(TESTDIR)/test_long_line.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_long_line.c $(CORE_SRCS) $(LIBS)
+test_late_put_after_finish: test-scripts/tests/test_late_put_after_finish.c plugins/sync/monitor.c plugins/sync/consumer_producer.c plugins/plugin_common.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
 run_longline: test_long_line
 	./test_long_line
-
-# ====== 7) shutdown while queue is full ======
-test_shutdown_full_queue: $(TESTDIR)/test_shutdown_full_queue.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_shutdown_full_queue.c $(CORE_SRCS) $(LIBS)
+test_long_line: test-scripts/tests/test_long_line.c plugins/sync/monitor.c plugins/sync/consumer_producer.c plugins/plugin_common.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
 run_fullshutdown: test_shutdown_full_queue
 	./test_shutdown_full_queue
+test_shutdown_full_queue: test-scripts/tests/test_shutdown_full_queue.c plugins/sync/monitor.c plugins/sync/consumer_producer.c plugins/plugin_common.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
-# ====== 8) plugin unit tests ======
-# NOTE: these test files include the plugin .c directly,
-# so we do NOT link the plugin .c files here.
-
-test_uppercaser: $(TESTDIR)/test_uppercaser.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_uppercaser.c $(CORE_SRCS) $(LIBS)
+test_uppercaser: test-scripts/tests/test_uppercaser.c \
+                 plugins/sync/monitor.c plugins/sync/consumer_producer.c \
+                 plugins/plugin_common.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
 run_upper: test_uppercaser
 	./test_uppercaser
 
-test_rotator: $(TESTDIR)/test_rotator.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_rotator.c $(CORE_SRCS) $(LIBS)
-
 run_rotator: test_rotator
 	./test_rotator
-
-test_flipper: $(TESTDIR)/test_flipper.c $(CORE_SRCS)
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_flipper.c $(CORE_SRCS) $(LIBS)
+test_rotator: test-scripts/tests/test_rotator.c plugins/sync/monitor.c plugins/sync/consumer_producer.c plugins/plugin_common.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
+# flipper (unit)
+test_flipper: test-scripts/tests/test_flipper.c \
+              plugins/sync/monitor.c plugins/sync/consumer_producer.c \
+              plugins/plugin_common.c plugins/flipper.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
 
 run_flipper: test_flipper
 	./test_flipper
 
-# ====== 9) Integration ======
-# Build the analyzer binary used by the integration test.
-# Adjust the list below if your project does not include expander/typewriter.
-output/analyzer: main.c $(CORE_SRCS) \
-	$(CORE)/logger.c $(CORE)/uppercaser.c $(CORE)/rotator.c $(CORE)/flipper.c $(CORE)/expander.c $(CORE)/typewriter.c
+# ---------------- Integration ----------------
+output/analyzer: main.c
 	mkdir -p output
-	$(CC) $(CFLAGS) -o $@ main.c $(CORE_SRCS) \
-		$(CORE)/logger.c $(CORE)/uppercaser.c $(CORE)/rotator.c $(CORE)/flipper.c $(CORE)/expander.c $(CORE)/typewriter.c $(LIBS)
+	$(CC) $(CFLAGS) -o $@ main.c $(LIBS_APP)
 
-# The final integration test binary (a small harness that runs ./output/analyzer)
-test_pipeline_integration: $(TESTDIR)/test_pipeline_integration.c output/analyzer
-	$(CC) $(CFLAGS) -o $@ $(TESTDIR)/test_pipeline_integration.c $(LIBS)
+plugins/uppercaser.so: plugins/uppercaser.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
 
-run_integration: test_pipeline_integration
+plugins/logger.so: plugins/logger.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+
+plugins/flipper.so: plugins/flipper.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+
+plugins/rotator.so: plugins/rotator.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+
+plugins/expander.so: plugins/expander.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+
+plugins/typewriter.so: plugins/typewriter.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
+	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+
+test_pipeline_integration: test-scripts/tests/test_pipeline_integration.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_TEST)
+
+run_integration: output/analyzer \
+                 plugins/uppercaser.so plugins/logger.so \
+                 plugins/flipper.so plugins/rotator.so \
+                 plugins/expander.so plugins/typewriter.so \
+                 test_pipeline_integration
 	./test_pipeline_integration
 
-# ====== Clean ======
+# ---------------- Cleanup ----------------
 clean:
 	rm -f test_monitor test_consumer_producer test_busy_wait test_high_freq \
 	      test_late_put_after_finish test_long_line test_flipper test_rotator \
 	      test_uppercaser test_pipeline_integration test_shutdown_full_queue
+	rm -f plugins/*.so
+	rm -f output/analyzer analyzer.log
