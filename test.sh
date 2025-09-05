@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ANALYZER="output/analyzer"
-REPORT_DIR="report_$(date +%s)"
+REPORT_DIR="test_artifacts_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$REPORT_DIR"
 
 PASS=0
@@ -111,53 +111,48 @@ contains "$usage_out" "Available plugins:" "Available plugins list shown"
 # --------------------------------------------------------------------
 section "Queue API (unit)"
 
-# Default: skip in submission. To run locally set: SKIP_QUEUE_UNITS=0
-SKIP_QUEUE_UNITS="${SKIP_QUEUE_UNITS:-1}"
-
-if [[ "$SKIP_QUEUE_UNITS" -eq 1 ]]; then
-  note "Skipping queue unit tests (SKIP_QUEUE_UNITS=1)"
+# Skip gracefully if אין קבצי מבחן (לא כלולים בהגשה)
+if [[ ! -d test-scripts/tests ]]; then
+  note "unit-test sources (test-scripts/) not found — skipping queue unit tests (OK for submission)"
 else
-  # run only if sources and libcheck are available
-  if [[ ! -f test-scripts/tests/test_consumer_producer.c ]]; then
-    note "unit-test sources not present — skipping queue unit tests"
-  elif ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists check 2>/dev/null; then
-    note "libcheck not installed — skipping queue unit tests"
-  else
-    build_units () {
-      set +e
-      make -s test_consumer_producer test_busy_wait test_late_put_after_finish test_high_freq test_long_line \
-        >"$REPORT_DIR/unit_build.log" 2>&1
-      local rc=$?
-      set -e
-      if [[ $rc -ne 0 ]]; then
-        ko "Failed building queue unit tests (see $REPORT_DIR/unit_build.log)"
-        return 1
-      fi
-      ok "Queue unit tests built"
-      return 0
-    }
-
-    run_unit () {
-      local bin="$1"
-      local msg="$2"
-      if [[ ! -x "./$bin" ]]; then
-        ko "$msg (binary missing: $bin)"
-        return
-      fi
-      if timeout 20s "./$bin" >"$REPORT_DIR/${bin}.out" 2>&1; then
-        ok "$msg"
-      else
-        ko "$msg (see $REPORT_DIR/${bin}.out)"
-      fi
-    }
-
-    if build_units; then
-      run_unit test_consumer_producer     "consumer_producer: multi-threaded put/get + finished"
-      run_unit test_busy_wait             "busy_wait: blocking semantics (no busy-wait), finished paths"
-      run_unit test_late_put_after_finish "late_put_after_finish: put() rejected after finish"
-      run_unit test_high_freq             "high_freq: concurrent producers stress"
-      run_unit test_long_line             "long_line: handles ~1MiB line safely"
+  build_units () {
+    if ! command -v make >/dev/null 2>&1; then
+      note "make not found — skipping queue unit tests"
+      return 1
     fi
+    set +e
+    make -s test_consumer_producer test_busy_wait test_late_put_after_finish test_high_freq test_long_line \
+      >"$REPORT_DIR/unit_build.log" 2>&1
+    local rc=$?
+    set -e
+    if [[ $rc -ne 0 ]]; then
+      ko "Failed building queue unit tests (see $REPORT_DIR/unit_build.log)"
+      return 1
+    fi
+    ok "Queue unit tests built"
+    return 0
+  }
+
+  run_unit () {
+    local bin="$1"
+    local msg="$2"
+    if [[ ! -x "./$bin" ]]; then
+      ko "$msg (binary missing: $bin)"
+      return
+    fi
+    if timeout 20s "./$bin" >"$REPORT_DIR/${bin}.out" 2>&1; then
+      ok "$msg"
+    else
+      ko "$msg (see $REPORT_DIR/${bin}.out)"
+    fi
+  }
+
+  if build_units; then
+    run_unit test_consumer_producer     "consumer_producer: multi-threaded put/get + finished"
+    run_unit test_busy_wait             "busy_wait: blocking semantics (no busy-wait), finished paths"
+    run_unit test_late_put_after_finish "late_put_after_finish: put() rejected after finish"
+    run_unit test_high_freq             "high_freq: concurrent producers stress"
+    run_unit test_long_line             "long_line: handles ~1MiB line safely"
   fi
 fi
 
