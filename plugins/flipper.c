@@ -3,14 +3,22 @@
 #include <string.h>
 #include "plugin_common.h"
 
-/* MUST: modify input in-place AND return a newly-allocated copy */
+/**
+ * plugin_transform - Reverse the input string in-place and return a copy.
+ * @input: Input string (expected writable).
+ *
+ * Behavior:
+ *  1. Modifies the caller's buffer by reversing its characters in place.
+ *  2. Returns a new strdup() of the reversed string.
+ *
+ * Example: "abc" -> "cba".
+ */
 static const char* plugin_transform(const char* input) {
     if (!input) return NULL;
 
-    // 1) in-place reverse (tests pass a writable char[])
-    char* s = (char*)input;           // cast is safe for the unit tests
+    char* s = (char*)input;
     size_t i = 0, j = strlen(s);
-    if (j > 0) {                      // j is length; last index is j-1
+    if (j > 0) {
         j--;
         while (i < j) {
             char tmp = s[i];
@@ -19,12 +27,16 @@ static const char* plugin_transform(const char* input) {
         }
     }
 
-    // 2) return a duplicate of the modified buffer
-    char* out = strdup(s);
-    return out;                       // ownership to the pipeline/test
+    return strdup(s);
 }
 
-/* weak so tests that define their own plugin_init win without conflicts */
+/**
+ * plugin_init - Initialization entry point for flipper plugin.
+ * @queue_size: Maximum size of input/output queues.
+ *
+ * Registers plugin_transform with the common plugin framework.
+ * Declared weak so that unit tests can override with their own init.
+ */
 __attribute__((weak)) __attribute__((visibility("default")))
 const char* plugin_init(int queue_size) {
     return common_plugin_init(plugin_transform, "flipper", queue_size);

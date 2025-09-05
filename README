@@ -1,15 +1,1 @@
-[First Name], [Last Name], [ID]
-
-This is a starter skeleton for the "Modular Pipeline System" (Operating Systems final project).
-It only provides an empty, compilable structure to let you implement step-by-step.
-
-Build:
-  ./build.sh
-
-Test:
-  ./test.sh
-
-Notes:
-- Fill your full name and ID above before submission.
-- Implement each module gradually. The current code is mostly placeholders / TODOs.
-- Remove internal logs from STDOUT before submission.
+Alon, Bar Shimon, 209149541
