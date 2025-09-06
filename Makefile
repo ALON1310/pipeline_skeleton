@@ -33,18 +33,33 @@ plugins/expander.so: plugins/expander.c plugins/plugin_common.c plugins/sync/mon
 plugins/typewriter.so: plugins/typewriter.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
 
+# -------- Lightweight sync unit tests --------
+SYNC_TESTS = plugins/sync/test_monitor_bin plugins/sync/test_consumer_producer_bin
+
+# unified monitor test (two scenarios inside one binary)
+plugins/sync/test_monitor_bin: plugins/sync/test_monitor.c plugins/sync/monitor.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_APP)
+
+# consumer/producer queue unit test (optional; only if source exists)
+plugins/sync/test_consumer_producer_bin: plugins/sync/test_consumer_producer.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_APP)
+
+run_sync_tests: $(SYNC_TESTS)
+	./plugins/sync/test_monitor_bin && ./plugins/sync/test_consumer_producer_bin
+
 # ---------------- Convenience targets ----------------
 build: output/analyzer \
        plugins/uppercaser.so plugins/logger.so \
        plugins/flipper.so plugins/rotator.so \
        plugins/expander.so plugins/typewriter.so
 
-.PHONY: build clean distclean
+.PHONY: build clean distclean run_sync_tests
 
 # ---------------- Cleanup ----------------
 clean:
 	rm -f plugins/*.so
 	rm -f output/analyzer analyzer.log
+	rm -f plugins/sync/test_*_bin
 
 # Stronger cleanup for submissions
 distclean: clean
@@ -58,3 +73,4 @@ distclean: clean
 	find . -maxdepth 1 -type f -perm -111 -name 'test_*' -delete
 	# delete common compiler/coverage/valgrind droppings
 	find . -type f \( -name '*.o' -o -name '*.gcda' -o -name '*.gcno' -o -name 'vgcore.*' -o -name '*.log' \) -delete
+	rm -rf pipeline_reports_* test_artifacts_*

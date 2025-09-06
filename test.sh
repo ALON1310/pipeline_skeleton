@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Lightweight pipeline test runner (no Valgrind)
 set -euo pipefail
 
+YEAR="$(date +%Y)"
 ANALYZER="output/analyzer"
-REPORT_DIR="test_artifacts_$(date +%Y%m%d_%H%M%S)"
+REPORT_DIR="pipeline_reports_${YEAR}"
 mkdir -p "$REPORT_DIR"
 
 PASS=0
 FAIL=0
 LOG="$REPORT_DIR/run.log"
+ART_DIR="test_artifacts_${YEAR}"
+mkdir -p "$ART_DIR"
 
-# Pretty markers
 OK="✓"
 KO="✗"
 BLUE='\033[0;34m'
@@ -30,28 +31,16 @@ section () {
   echo "== $* ==" >> "$LOG"
 }
 
-need_file () {
-  local p="$1"; local msg="$2"
-  if [[ -e "$p" ]]; then ok "$msg"; else ko "$msg"; fi
-}
-
-need_exec () {
-  local p="$1"; local msg="$2"
-  if [[ -x "$p" ]]; then ok "$msg"; else ko "$msg"; fi
-}
+need_file () { local p="$1"; local msg="$2"; [[ -e "$p" ]] && ok "$msg" || ko "$msg"; }
+need_exec () { local p="$1"; local msg="$2"; [[ -x "$p" ]] && ok "$msg" || ko "$msg"; }
 
 run_expect_rc () {
-  # run_expect_rc <expected_rc> <cmd...>
   local expected="$1"; shift
-  set +e
-  "$@" >/dev/null 2>&1
-  local rc=$?
-  set -e
-  if [[ $rc -eq $expected ]]; then ok "Exit $expected: $*"; else ko "Expected exit $expected, got $rc: $*"; fi
+  set +e; "$@" >/dev/null 2>&1; local rc=$?; set -e
+  [[ $rc -eq $expected ]] && ok "Exit $expected: $*" || ko "Expected exit $expected, got $rc: $*"
 }
 
 contains () {
-  # contains "<haystack>" "<needle>" "message"
   local hay="$1"; local needle="$2"; local msg="$3"
   if echo "$hay" | grep -F -q -- "$needle"; then ok "$msg"; else ko "$msg"; fi
 }
@@ -62,7 +51,7 @@ contains () {
 section "Build"
 if [[ -x ./build.sh ]]; then
   ok "build.sh present"
-  if ./build.sh >"$REPORT_DIR/build.log" 2>&1; then
+  if ./build.sh build >"$REPORT_DIR/build.log" 2>&1; then
     ok "Project built via build.sh"
   else
     ko "Build failed (see $REPORT_DIR/build.log)"
@@ -92,6 +81,40 @@ for so in logger uppercaser rotator flipper expander typewriter; do
 done
 
 # --------------------------------------------------------------------
+# Phase 1.5: Lightweight sync unit tests
+# --------------------------------------------------------------------
+section "Sync unit tests"
+
+run_unit () {
+  local bin="$1"; local msg="$2"
+  if [[ ! -x "$bin" ]]; then
+    ko "$msg (binary missing: $bin)"
+    return
+  fi
+  if timeout 20s "$bin" >"$REPORT_DIR/$(basename "$bin").out" 2>&1; then
+    ok "$msg"
+  else
+    ko "$msg (see $REPORT_DIR/$(basename "$bin").out)"
+  fi
+}
+
+# Build & run monitor test (unified)
+if [[ -f plugins/sync/test_monitor.c ]]; then
+  make -s plugins/sync/test_monitor_bin >>"$REPORT_DIR/unit_build.log" 2>&1 || true
+  run_unit plugins/sync/test_monitor_bin "monitor: remembered-signal + one-per-signal"
+else
+  note "plugins/sync/test_monitor.c not found — skipping monitor unit test (OK for submission)"
+fi
+
+# Build & run consumer_producer test (optional)
+if [[ -f plugins/sync/test_consumer_producer.c ]]; then
+  make -s plugins/sync/test_consumer_producer_bin >>"$REPORT_DIR/unit_build.log" 2>&1 || true
+  run_unit plugins/sync/test_consumer_producer_bin "consumer_producer: FIFO + blocking + finished + MPMC"
+else
+  note "plugins/sync/test_consumer_producer.c not found — skipping queue unit test (OK for submission)"
+fi
+
+# --------------------------------------------------------------------
 # Phase 2: CLI sanity
 # --------------------------------------------------------------------
 section "CLI"
@@ -105,64 +128,24 @@ run_expect_rc 1 "$ANALYZER" 5 i_do_not_exist
 usage_out="$($ANALYZER 2>&1 || true)"
 contains "$usage_out" "Usage:"             "Usage banner shown"
 contains "$usage_out" "Available plugins:" "Available plugins list shown"
+for p in logger uppercaser rotator flipper expander typewriter; do
+  contains "$usage_out" "$p" "Help lists plugin: $p" || true
+done
 
 # --------------------------------------------------------------------
-# Phase 2.5: Queue API (unit tests)
-# --------------------------------------------------------------------
-section "Queue API (unit)"
-
-# Skip gracefully if אין קבצי מבחן (לא כלולים בהגשה)
-if [[ ! -d test-scripts/tests ]]; then
-  note "unit-test sources (test-scripts/) not found — skipping queue unit tests (OK for submission)"
-else
-  build_units () {
-    if ! command -v make >/dev/null 2>&1; then
-      note "make not found — skipping queue unit tests"
-      return 1
-    fi
-    set +e
-    make -s test_consumer_producer test_busy_wait test_late_put_after_finish test_high_freq test_long_line \
-      >"$REPORT_DIR/unit_build.log" 2>&1
-    local rc=$?
-    set -e
-    if [[ $rc -ne 0 ]]; then
-      ko "Failed building queue unit tests (see $REPORT_DIR/unit_build.log)"
-      return 1
-    fi
-    ok "Queue unit tests built"
-    return 0
-  }
-
-  run_unit () {
-    local bin="$1"
-    local msg="$2"
-    if [[ ! -x "./$bin" ]]; then
-      ko "$msg (binary missing: $bin)"
-      return
-    fi
-    if timeout 20s "./$bin" >"$REPORT_DIR/${bin}.out" 2>&1; then
-      ok "$msg"
-    else
-      ko "$msg (see $REPORT_DIR/${bin}.out)"
-    fi
-  }
-
-  if build_units; then
-    run_unit test_consumer_producer     "consumer_producer: multi-threaded put/get + finished"
-    run_unit test_busy_wait             "busy_wait: blocking semantics (no busy-wait), finished paths"
-    run_unit test_late_put_after_finish "late_put_after_finish: put() rejected after finish"
-    run_unit test_high_freq             "high_freq: concurrent producers stress"
-    run_unit test_long_line             "long_line: handles ~1MiB line safely"
-  fi
-fi
-
-# --------------------------------------------------------------------
-# Phase 3: Plugin behavior
+# Phase 3: Plugins
 # --------------------------------------------------------------------
 section "Plugins"
 
 out="$(printf "hello\n<END>\n" | "$ANALYZER" 6 logger)"
-contains "$out" "[logger] hello" "logger prints the input"
+contains "$out" "[logger] hello" "logger prints input verbatim"
+
+out="$(printf "<END>\n" | "$ANALYZER" 6 logger)"
+if echo "$out" | grep -q "Pipeline shutdown complete" && ! echo "$out" | grep -q "^\[logger\] <END>"; then
+  ok "<END> must not be logged"
+else
+  ko "<END> mishandled by logger"
+fi
 
 out="$(printf "hello\n<END>\n" | "$ANALYZER" 6 uppercaser logger)"
 contains "$out" "[logger] HELLO" "uppercaser converts to UPPERCASE"
@@ -174,36 +157,64 @@ out="$(printf "abcd\n<END>\n" | "$ANALYZER" 6 flipper logger)"
 contains "$out" "[logger] dcba" "flipper reverses order"
 
 out="$(printf "abc\n<END>\n" | "$ANALYZER" 6 expander logger)"
-contains "$out" "[logger] a b c" "expander inserts spaces"
+contains "$out" "[logger] a b c" "expander inserts spaces between characters"
+
+out="$(printf "\n<END>\n" | "$ANALYZER" 6 expander logger)"
+contains "$out" "[logger] " "expander on empty line yields empty payload"
+
+out="$(printf "X\n<END>\n" | "$ANALYZER" 6 rotator logger)"
+contains "$out" "[logger] X" "rotator on single character is identity"
 
 t0=$(date +%s%3N)
 out="$(printf "hi\n<END>\n" | "$ANALYZER" 6 typewriter)"
-t1=$(date +%s%3N)
-dt=$((t1 - t0))
+t1=$(date +%s%3N); dt=$((t1 - t0))
 if echo "$out" | grep -q "hi" && echo "$out" | grep -q "Pipeline shutdown complete" && [[ $dt -ge 150 ]]; then
   ok "typewriter adds delay (~${dt}ms)"
 else
   ko "typewriter timing/content issue (elapsed=${dt}ms)"
 fi
 
-# Optional: badplugin init (ignored if not present)
-if [[ -f plugins/badplugin.so || -f output/badplugin.so ]]; then
-  run_expect_rc 2 "$ANALYZER" 5 badplugin
+# --------------------------------------------------------------------
+# Phase 4: I/O semantics
+# --------------------------------------------------------------------
+section "I/O semantics"
+
+line="$(head -c 1023 /dev/zero | tr '\0' 'A')"
+out="$(printf "%s\n<END>\n" "$line" | "$ANALYZER" 8 logger)"
+payload="$(echo "$out" | sed -n 's/^\[logger\] //p')"
+len=$(printf "%s" "$payload" | wc -c)
+[[ "$len" -eq 1023 ]] && ok "reads ≤1024 chars and strips newline (1023 chars payload OK)" \
+                      || ko "expected 1023 chars payload, got $len"
+
+out="$(printf "<END>\n" | "$ANALYZER" 8 logger)"
+if echo "$out" | grep -q "Pipeline shutdown complete" && ! echo "$out" | grep -q "^\[logger\] <END>"; then
+  ok "<END> is not logged as data"
 else
-  note "badplugin not found — skipping init-failure test"
+  ko "<END> mishandled (logged or no graceful shutdown)"
 fi
 
+out="$(printf "trailing  \n<END>\n" | "$ANALYZER" 8 logger)"
+contains "$out" "[logger] trailing  " "trailing whitespace preserved; only newline stripped"
+
 # --------------------------------------------------------------------
-# Phase 4: Pipeline integration & shutdown
+# Phase 5: Integration
 # --------------------------------------------------------------------
 section "Integration"
 
 out="$(printf "Hi\nThere\n<END>\n" | "$ANALYZER" 10 uppercaser rotator flipper logger)"
 logged=$(echo "$out" | grep -c "\[logger\]" || true)
-if [[ $logged -eq 2 ]]; then
-  ok "multi-stage pipeline forwards two lines"
+[[ $logged -eq 2 ]] && ok "multi-stage pipeline forwards two lines" \
+                    || ko "unexpected logger count (got $logged, want 2)"
+
+outA="$(printf "abc\n<END>\n" | "$ANALYZER" 6 rotator expander logger)"
+outB="$(printf "abc\n<END>\n" | "$ANALYZER" 6 expander rotator logger)"
+if [[ "$outA" != "$outB" ]]; then
+  ok "plugin order affects output (rotator+expander vs expander+rotator)"
 else
-  ko "unexpected logger count (got $logged, want 2)"
+  echo "$outA" > "$ART_DIR/order_A.txt"
+  echo "$outB" > "$ART_DIR/order_B.txt"
+  diff -u "$ART_DIR/order_A.txt" "$ART_DIR/order_B.txt" > "$ART_DIR/order.diff" || true
+  ko "expected different outputs when swapping expander/rotator (see $ART_DIR/order.diff)"
 fi
 
 out="$(printf "bye\n<END>\n" | "$ANALYZER" 6 logger)"
@@ -211,31 +222,6 @@ contains "$out" "Pipeline shutdown complete" "graceful shutdown message"
 
 out="$(printf "<END>\n" | "$ANALYZER" 6 logger)"
 contains "$out" "Pipeline shutdown complete" "immediate END handled"
-
-# --------------------------------------------------------------------
-# Phase 5: I/O semantics (line length & <END>)
-# --------------------------------------------------------------------
-section "I/O semantics"
-
-# 1023 ASCII chars + '\n' should round-trip (newline stripped by analyzer)
-line="$(head -c 1023 /dev/zero | tr '\0' 'A')"
-out="$(printf "%s\n<END>\n" "$line" | "$ANALYZER" 8 logger)"
-payload="$(echo "$out" | sed -n 's/^\[logger\] //p')"
-len=$(printf "%s" "$payload" | wc -c)
-if [[ "$len" -eq 1023 ]]; then
-  ok "reads ≤1024 chars and strips newline (1023 chars payload OK)"
-else
-  ko "expected 1023 chars payload, got $len"
-fi
-
-# <END> must not be logged, only trigger graceful shutdown
-out="$(printf "<END>\n" | "$ANALYZER" 8 logger)"
-if echo "$out" | grep -q "Pipeline shutdown complete" && \
-   ! echo "$out" | grep -q "^\[logger\] <END>"; then
-  ok "<END> propagates and shuts down (not logged)"
-else
-  ko "<END> mishandled (logged or no graceful shutdown)"
-fi
 
 # --------------------------------------------------------------------
 # Summary

@@ -1,72 +1,53 @@
+#define _POSIX_C_SOURCE 200809L
 #include "monitor.h"
+#include <errno.h>
 
-// Initialize the monitor: mutex + condition variable + flag
+/* Counting monitor: one token per monitor_signal(); monitor_wait() consumes one. */
+
 int monitor_init(monitor_t* m) {
-    if (!m) return -1;
-
-    // Initialize mutex (for exclusive access)
-    if (pthread_mutex_init(&m->mutex, NULL) != 0) return -1;
-
-    // Initialize condition variable (for signaling between threads)
-    if (pthread_cond_init(&m->condition, NULL) != 0) {
-        pthread_mutex_destroy(&m->mutex);
-        return -1;
-    }
-
-    // Initial state: not signaled
+    if (!m) return EINVAL;
+    int rc = pthread_mutex_init(&m->mutex, NULL);
+    if (rc != 0) return rc;
+    rc = pthread_cond_init(&m->condition, NULL);
+    if (rc != 0) { pthread_mutex_destroy(&m->mutex); return rc; }
     m->signaled = 0;
     return 0;
 }
 
-// Destroy the monitor: free system resources
 void monitor_destroy(monitor_t* m) {
     if (!m) return;
-
-    // Clean up condition variable and mutex
-    pthread_cond_destroy(&m->condition);
-    pthread_mutex_destroy(&m->mutex);
+    (void)pthread_cond_destroy(&m->condition);
+    (void)pthread_mutex_destroy(&m->mutex);
 }
 
-// Signal the monitor: mark as signaled and wake up *all* waiting threads
 void monitor_signal(monitor_t* m) {
     if (!m) return;
-
     pthread_mutex_lock(&m->mutex);
-
-    // Set the flag: from now on, any waiter will see "already signaled"
-    m->signaled = 1;
-
-    // Wake up everyone waiting (broadcast, not just one thread)
-    pthread_cond_broadcast(&m->condition);
-
+    if (m->signaled < 0) m->signaled = 0; /* defensive */
+    m->signaled += 1;                     /* add one token */
+    pthread_cond_signal(&m->condition);   /* wake exactly one waiter */
     pthread_mutex_unlock(&m->mutex);
 }
 
-// Reset the monitor: clear the signal flag so it can be reused
 void monitor_reset(monitor_t* m) {
     if (!m) return;
-
     pthread_mutex_lock(&m->mutex);
-
-    // Mark as not signaled again
     m->signaled = 0;
-
     pthread_mutex_unlock(&m->mutex);
 }
 
-// Wait until monitor is signaled
 int monitor_wait(monitor_t* m) {
-    if (!m) return -1;
+    if (!m) return EINVAL;
+    int rc = pthread_mutex_lock(&m->mutex);
+    if (rc != 0) return rc;
 
-    pthread_mutex_lock(&m->mutex);
-
-    // While not signaled → block this thread
-    while (!m->signaled) {
-        // This will release the mutex and wait for a signal
-        pthread_cond_wait(&m->condition, &m->mutex);
-        // When woken up, mutex is locked again, so we re-check the flag
+    while (m->signaled == 0) {
+        rc = pthread_cond_wait(&m->condition, &m->mutex);
+        if (rc != 0) { pthread_mutex_unlock(&m->mutex); return rc; }
     }
+    /* consume exactly one token */
+    m->signaled -= 1;
 
-    pthread_mutex_unlock(&m->mutex);
-    return 0;
+    rc = pthread_mutex_unlock(&m->mutex);
+    return rc;
 }
