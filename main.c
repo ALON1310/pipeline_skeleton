@@ -6,6 +6,7 @@
 #include <string.h>
 #include <dlfcn.h>
 
+/* Plugin interface typedefs (resolved at runtime via dlsym) */
 typedef const char* (*plugin_init_fn)(int queue_size);
 typedef const char* (*plugin_place_work_fn)(const char* str);
 typedef const char* (*plugin_wait_finished_fn)(void);
@@ -22,15 +23,7 @@ typedef struct {
     plugin_attach_fn attach;
 } plugin_t;
 
-/**
- * print_usage - Print full CLI usage information to stdout.
- *
- * Required behavior:
- *  - Usage text is printed to STDOUT (while actual error messages go to STDERR).
- *  - Lists arguments, available plugins, and examples as required by the spec.
- * Side effects:
- *  - Writes only to STDOUT.
- */
+/* Print the full CLI usage to STDOUT (errors go to STDERR separately). */
 static void print_usage(void) {
     printf("Usage: ./analyzer <queue_size> <plugin1> <plugin2> ... <pluginN>\n\n");
     printf("Arguments:\n");
@@ -49,19 +42,7 @@ static void print_usage(void) {
     printf("  echo '<END>' | ./analyzer 20 uppercaser rotator logger\n");
 }
 
-/**
- * parse_int - Parse a base-10 signed integer from a C string.
- * @s:   Non-NULL, NUL-terminated input string to parse.
- * @out: Output pointer; set to the parsed value on success.
- *
- * Returns:
- *   1 on success (and *out is set), 0 on failure
- *   (NULL/empty input, junk suffix, or not a valid base-10 integer).
- *
- * Notes:
- *   - Uses strtol; no additional range checks beyond LONG limits.
- *   - Rejects strings with trailing non-numeric characters.
- */
+/* Parse a base-10 integer from string; return 1 on success, 0 on failure. */
 static int parse_int(const char* s, long* out) {
     if (!s || !*s) return 0;
     char *endp = NULL;
@@ -71,32 +52,8 @@ static int parse_int(const char* s, long* out) {
     return 1;
 }
 
-/**
- * main - Orchestrates the modular pipeline runtime.
- *
- * Responsibilities:
- *  - Parse CLI: ./analyzer <queue_size> <plugin1> ... <pluginN>
- *  - dlopen() each plugin with RTLD_NOW|RTLD_LOCAL, resolve required symbols:
- *      plugin_init, plugin_place_work, plugin_wait_finished,
- *      plugin_fini, plugin_attach
- *  - Initialize each plugin with the provided queue_size
- *  - Attach the chain: for i in [0..N-2], plugin[i].attach(plugin[i+1].place)
- *  - Read lines from STDIN (<=1024 chars) with fgets, strip trailing '\n'
- *  - Forward each line to the first plugin via place_work
- *  - If input ends without "<END>", inject "<END>" to flush and shutdown
- *  - Wait for all plugins (wait_finished), then finalize (fini) and unload
- *
- * Exit codes:
- *  - 0 on success
- *  - 1 on invalid CLI or plugin load/resolve failure (after printing usage)
- *  - 2 on plugin init failure
- *
- * I/O policy:
- *  - STDOUT: pipeline output only (plugins). Final line: "Pipeline shutdown complete"
- *  - STDERR: errors (and optional DEBUG logs guarded by #ifdef DEBUG)
- */
 int main(int argc, char** argv) {
-    /* --- CLI validation --- */
+    /* Step 1: CLI validation */
     if (argc < 3) {
         fprintf(stderr, "[ERR] invalid arguments\n");
         print_usage();
@@ -121,23 +78,41 @@ int main(int argc, char** argv) {
     fprintf(stderr, "[DBG] q=%ld, n_plugins=%d\n", qsz, n_plugins);
 #endif
 
-    /* --- Load & init plugins --- */
+    /* Step 2: Load plugin .so and resolve symbols */
     plugin_t* chain = (plugin_t*)calloc((size_t)n_plugins, sizeof(plugin_t));
-    if (!chain) { fprintf(stderr, "[ERR] OOM\n"); return 2; }
+    if (!chain) {
+        fprintf(stderr, "[ERR] OOM\n");
+        return 2;
+    }
 
     for (int i = 0; i < n_plugins; ++i) {
         snprintf(chain[i].name, sizeof(chain[i].name), "%s", argv[2 + i]);
 
-        char so_path[256];
-        snprintf(so_path, sizeof(so_path), "plugins/%s.so", chain[i].name);
+        /* Try output/<name>.so first, then plugins/<name>.so */
+        char so_paths[2][256];
+        snprintf(so_paths[0], sizeof(so_paths[0]), "output/%s.so", chain[i].name);
+        snprintf(so_paths[1], sizeof(so_paths[1]), "plugins/%s.so", chain[i].name);
+
+        void* handle = NULL;
+        const char* last_err = NULL;
+        for (int attempt = 0; attempt < 2 && !handle; ++attempt) {
 #ifdef DEBUG
-        fprintf(stderr, "[DBG] dlopen %s\n", so_path);
+            fprintf(stderr, "[DBG] dlopen %s\n", so_paths[attempt]);
 #endif
-        chain[i].handle = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
+            handle = dlopen(so_paths[attempt], RTLD_NOW | RTLD_LOCAL);
+            if (!handle) last_err = dlerror();
+        }
+
+        chain[i].handle = handle;
         if (!chain[i].handle) {
-            fprintf(stderr, "[ERR] dlopen failed: %s\n", dlerror());
+            fprintf(stderr, "[ERR] dlopen failed: %s\n", last_err ? last_err : "unknown");
             print_usage();
-            for (int j = 0; j < i; ++j) dlclose(chain[j].handle);
+            /* Cleanup previously initialized plugins */
+            for (int j = i - 1; j >= 0; --j) {
+                const char* ferr = chain[j].fini();
+                if (ferr) fprintf(stderr, "[WARN] fini error (%s): %s\n", chain[j].name, ferr);
+                dlclose(chain[j].handle);
+            }
             free(chain);
             return 1;
         }
@@ -151,20 +126,25 @@ int main(int argc, char** argv) {
         if (!chain[i].init || !chain[i].place || !chain[i].wait || !chain[i].fini || !chain[i].attach) {
             fprintf(stderr, "[ERR] dlsym missing in %s\n", chain[i].name);
             print_usage();
-            for (int j = 0; j <= i; ++j) dlclose(chain[j].handle);
+            dlclose(chain[i].handle);
+            for (int j = i - 1; j >= 0; --j) {
+                const char* ferr = chain[j].fini();
+                if (ferr) fprintf(stderr, "[WARN] fini error (%s): %s\n", chain[j].name, ferr);
+                dlclose(chain[j].handle);
+            }
             free(chain);
             return 1;
         }
 
+        /* Step 3: Initialize plugin */
         const char* err = chain[i].init((int)qsz);
         if (err) {
             fprintf(stderr, "[ERR] %s init: %s\n", chain[i].name, err);
-            /* Clean up previously initialized plugins */
             for (int j = i - 1; j >= 0; --j) {
-                chain[j].fini();                /* gracefully stop worker & queues */
+                const char* ferr = chain[j].fini();
+                if (ferr) fprintf(stderr, "[WARN] fini error (%s): %s\n", chain[j].name, ferr);
                 dlclose(chain[j].handle);
             }
-            /* Close the handle of the failing plugin (init failed, so no fini) */
             dlclose(chain[i].handle);
             free(chain);
             return 2;
@@ -175,58 +155,58 @@ int main(int argc, char** argv) {
 #endif
     }
 
-    /* --- Ensure analyzer.log exists for integration test (remove before final submission if required) --- */
-    {
-        FILE* lf = fopen("analyzer.log", "a");
-        if (lf) fclose(lf);
-    }
-
-    /* --- Attach the chain --- */
+    /* Step 4: Attach plugins i -> i+1 */
     for (int i = 0; i < n_plugins - 1; ++i) {
         chain[i].attach(chain[i+1].place);
     }
 
-    /* --- Read stdin lines (<=1024), strip '\n', pass to first plugin --- */
-    char buf[1025];
+    /* Step 5: Read stdin lines (<=1024), strip EOL, forward to first plugin */
+    char buf[1025]; /* 1024 chars + NUL */
     int sent_end = 0;
 
     while (fgets(buf, sizeof(buf), stdin)) {
         size_t len = strlen(buf);
-        if (len > 0 && buf[len-1] == '\n') buf[len-1] = '\0';
+
+        /* Strip '\n' if present */
+        if (len > 0 && buf[len-1] == '\n') { buf[--len] = '\0'; }
+        /* Strip trailing '\r' (for CRLF) */
+        if (len > 0 && buf[len-1] == '\r') { buf[--len] = '\0'; }
+
 #ifdef DEBUG
         fprintf(stderr, "[DBG] stdin line: '%s'\n", buf);
 #endif
         const char* perr = chain[0].place(buf);
         if (perr) fprintf(stderr, "[WARN] place_work error: %s\n", perr);
-        if (strcmp(buf, "<END>") == 0) { sent_end = 1; break; }
+
+        if (strcmp(buf, "<END>") == 0) {
+            sent_end = 1;
+            break;
+        }
     }
 
-    /* If input ended without an explicit <END>, send it now to flush & shutdown */
+    /* If stdin ended without explicit <END>, inject it now (graceful shutdown). */
     if (!sent_end) {
         const char* perr = chain[0].place("<END>");
         if (perr) fprintf(stderr, "[WARN] place_work <END> error: %s\n", perr);
         sent_end = 1;
     }
 
-    /* --- Wait for plugins (shutdown barrier) --- */
+    /* Step 6: Wait for plugins to finish (ascending order) */
     for (int i = 0; i < n_plugins; ++i) {
-        /* In a chained pipeline, wait() may return NULL (just a barrier).
-        In a standalone/last-stage plugin, wait() may return processed data.
-        We ignore the returned pointer here because the framework doesn't
-        consume it at this stage. */
-        const char* ret = chain[i].wait();
-        (void)ret; /* intentionally unused */
+        const char* wr = chain[i].wait(); (void)wr;
+        if (wr) fprintf(stderr, "[WARN] wait_finished error (%s): %s\n", chain[i].name, wr);
     }
 
-
-    /* --- Finalize in reverse order --- */
+    /* Step 7: Cleanup (finalize in reverse order) */
     for (int i = n_plugins - 1; i >= 0; --i) {
-        chain[i].fini();
+        const char* fr = chain[i].fini();
+        if (fr) fprintf(stderr, "[WARN] fini error (%s): %s\n", chain[i].name, fr);
         dlclose(chain[i].handle);
     }
     free(chain);
 
-    /* required final output */
+    /* Step 8: Finalize */
     printf("Pipeline shutdown complete\n");
+    fflush(NULL);
     return 0;
 }

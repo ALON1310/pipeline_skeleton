@@ -22,6 +22,10 @@
 static const char* plugin_transform(const char* input) {
     if (!input) input = "";
 
+    // print prefix once
+    printf("[typewriter] ");
+    fflush(stdout);
+
     struct timespec req = { .tv_sec = 0, .tv_nsec = 100000000L }; // 100ms
     struct timespec rem;
 
@@ -36,7 +40,9 @@ static const char* plugin_transform(const char* input) {
         }
     }
 
+    fputc('\n', stdout);
     fflush(stdout);
+    
     return strdup(input);
 }
 

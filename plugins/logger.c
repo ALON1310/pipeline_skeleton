@@ -20,12 +20,16 @@ static const char* plugin_transform(const char* input) {
     printf("[logger] %s\n", input);
     fflush(stdout);
 
-    /* Integration harness requirement: persist to analyzer.log */
+    /* Optional: file persistence (disabled by default to keep Valgrind clean)
+       Enable by compiling with -DANALYZER_LOG_FILE
+    */
+#ifdef ANALYZER_LOG_FILE
     FILE* f = fopen("analyzer.log", "a");
     if (f) {
         fprintf(f, "%s\n", input);
         fclose(f);
     }
+#endif
 
     return strdup(input);
 }

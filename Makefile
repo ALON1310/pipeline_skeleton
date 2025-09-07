@@ -1,76 +1,84 @@
-CC      = cc
+CC ?= gcc-13
 
-# Base flags
-CFLAGS  = -std=c11 -Wall -Wextra -O0 -g -I. -Iplugins -D_POSIX_C_SOURCE=200809L
+# Base flags (C11, warnings on, POSIX 200809 for getline/pthreads)
+CFLAGS_COMMON := -std=c11 -Wall -Wextra -O0 -g -D_POSIX_C_SOURCE=200809L -I. -Iplugins
 
 # Assignment-true behavior when STRICT=1 (rotator: right-rotate, expander: insert spaces)
 ifdef STRICT
-CFLAGS += -DASSIGNMENT_STRICT
+CFLAGS_COMMON += -D_ASSGN_STRICT
+CFLAGS_COMMON += -DASSIGNMENT_STRICT
 endif
 
-LIBS_APP  = -lpthread -ldl -lm
+# Linker libraries
+LIBS_APP  = -lpthread -ldl
+
+# Output locations
+OUTPUT_DIR := output
+ANALYZER   := $(OUTPUT_DIR)/analyzer
+
+# Plugins
+PLUGINS := uppercaser logger flipper rotator expander typewriter
+PLUGIN_SOS := $(addprefix plugins/,$(addsuffix .so,$(PLUGINS)))
+PLUGIN_OBJS_COMMON := plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
+
+# Shared-object compile/link flags
+PLUGIN_CFLAGS  := -fPIC
+PLUGIN_LDFLAGS := -shared
 
 # ---------------- Build (app & plugins) ----------------
-output/analyzer: main.c
-	mkdir -p output
-	$(CC) $(CFLAGS) -o $@ main.c $(LIBS_APP)
+$(ANALYZER): main.c
+	mkdir -p $(OUTPUT_DIR)
+	$(CC) $(CFLAGS_COMMON) -o $@ $< $(LDLIBS_APP)
 
-plugins/uppercaser.so: plugins/uppercaser.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
-	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+plugins/%.so: plugins/%.c $(PLUGIN_OBJS_COMMON)
+	$(CC) $(CFLAGS_COMMON) $(PLUGIN_CFLAGS) $(PLUGIN_LDFLAGS) -o $@ $^ $(LDLIBS_APP)
 
-plugins/logger.so: plugins/logger.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
-	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+# Explicit plugin targets (optional, for clarity)
+plugins/uppercaser.so: plugins/uppercaser.c $(PLUGIN_OBJS_COMMON)
+	$(CC) $(CFLAGS_COMMON) $(PLUGIN_CFLAGS) $(PLUGIN_LDFLAGS) -o $@ $^ $(LDLIBS_APP)
+plugins/logger.so: plugins/logger.c $(PLUGIN_OBJS_COMMON)
+	$(CC) $(CFLAGS_COMMON) $(PLUGIN_CFLAGS) $(PLUGIN_LDFLAGS) -o $@ $^ $(LDLIBS_APP)
+plugins/flipper.so: plugins/flipper.c $(PLUGIN_OBJS_COMMON)
+	$(CC) $(CFLAGS_COMMON) $(PLUGIN_CFLAGS) $(PLUGIN_LDFLAGS) -o $@ $^ $(LDLIBS_APP)
+plugins/rotator.so: plugins/rotator.c $(PLUGIN_OBJS_COMMON)
+	$(CC) $(CFLAGS_COMMON) $(PLUGIN_CFLAGS) $(PLUGIN_LDFLAGS) -o $@ $^ $(LDLIBS_APP)
+plugins/expander.so: plugins/expander.c $(PLUGIN_OBJS_COMMON)
+	$(CC) $(CFLAGS_COMMON) $(PLUGIN_CFLAGS) $(PLUGIN_LDFLAGS) -o $@ $^ $(LDLIBS_APP)
+plugins/typewriter.so: plugins/typewriter.c $(PLUGIN_OBJS_COMMON)
+	$(CC) $(CFLAGS_COMMON) $(PLUGIN_CFLAGS) $(PLUGIN_LDFLAGS) -o $@ $^ $(LDLIBS_APP)
 
-plugins/flipper.so: plugins/flipper.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
-	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+# ---------------- Lightweight sync unit tests ----------------
+SYNC_TESTS := plugins/sync/test_monitor_bin plugins/sync/test_consumer_producer_bin
 
-plugins/rotator.so: plugins/rotator.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
-	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
+plugins/sync/test_monitor_bin: plugins/sync/monitor.c plugins/sync/test_monitor.c
+	$(CC) $(CFLAGS_COMMON) -o $@ $^ $(LDLIBS_APP)
 
-plugins/expander.so: plugins/expander.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
-	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
-
-plugins/typewriter.so: plugins/typewriter.c plugins/plugin_common.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
-	$(CC) $(CFLAGS) -fPIC -shared -o $@ $^ $(LIBS_APP)
-
-# -------- Lightweight sync unit tests --------
-SYNC_TESTS = plugins/sync/test_monitor_bin plugins/sync/test_consumer_producer_bin
-
-# unified monitor test (two scenarios inside one binary)
-plugins/sync/test_monitor_bin: plugins/sync/test_monitor.c plugins/sync/monitor.c
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_APP)
-
-# consumer/producer queue unit test (optional; only if source exists)
-plugins/sync/test_consumer_producer_bin: plugins/sync/test_consumer_producer.c plugins/sync/monitor.c plugins/sync/consumer_producer.c
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS_APP)
+plugins/sync/test_consumer_producer_bin: plugins/sync/consumer_producer.c plugins/sync/monitor.c plugins/sync/test_consumer_producer.c
+	$(CC) $(CFLAGS_COMMON) -o $@ $^ $(LDLIBS_APP)
 
 run_sync_tests: $(SYNC_TESTS)
 	./plugins/sync/test_monitor_bin && ./plugins/sync/test_consumer_producer_bin
 
 # ---------------- Convenience targets ----------------
-build: output/analyzer \
-       plugins/uppercaser.so plugins/logger.so \
-       plugins/flipper.so plugins/rotator.so \
-       plugins/expander.so plugins/typewriter.so
+build: $(ANALYZER) $(PLUGIN_SOS)
+	@true
 
-.PHONY: build clean distclean run_sync_tests
+all: build
+
+.PHONY: all build clean distclean run_sync_tests
 
 # ---------------- Cleanup ----------------
 clean:
-	rm -f plugins/*.so
-	rm -f output/analyzer analyzer.log
-	rm -f plugins/sync/test_*_bin
+	rm -f $(PLUGIN_SOS)
+	rm -f $(ANALYZER) analyzer.log
+	rm -f plugins/sync/test_monitor_bin plugins/sync/test_consumer_producer_bin
 
 # Stronger cleanup for submissions
 distclean: clean
-	# remove extra build/test artifacts that shouldn't be submitted
 	rm -rf my_test_results
-	rm -rf output
+	rm -rf $(OUTPUT_DIR)
 	rm -f analyzer.log
-	# remove test artifact folders (old & new names)
 	rm -rf report_* test_artifacts_*
-	# delete any ad-hoc test binaries in repo root (not sources)
 	find . -maxdepth 1 -type f -perm -111 -name 'test_*' -delete
-	# delete common compiler/coverage/valgrind droppings
 	find . -type f \( -name '*.o' -o -name '*.gcda' -o -name '*.gcno' -o -name 'vgcore.*' -o -name '*.log' \) -delete
 	rm -rf pipeline_reports_* test_artifacts_*
