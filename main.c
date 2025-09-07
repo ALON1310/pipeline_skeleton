@@ -1,6 +1,7 @@
 // main.c — analyzer (release-friendly; debug prints only under DEBUG)
 
 #define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE 1
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,8 +53,21 @@ static int parse_int(const char* s, long* out) {
     return 1;
 }
 
+/* Try to load a plugin .so path into an isolated namespace (dlmopen), fallback to dlopen. */
+static void* load_plugin_isolated(const char* path, const char** err_out) {
+    if (err_out) *err_out = NULL;
+#ifdef LM_ID_NEWLM
+    void* h = dlmopen(LM_ID_NEWLM, path, RTLD_NOW | RTLD_LOCAL);
+    if (h) return h;
+    if (err_out) *err_out = dlerror();
+#endif
+    void* h2 = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!h2 && err_out) *err_out = dlerror();
+    return h2;
+}
+
 int main(int argc, char** argv) {
-    /* Step 1: CLI validation */
+    /* --- Step 1: CLI validation --- */
     if (argc < 3) {
         fprintf(stderr, "[ERR] invalid arguments\n");
         print_usage();
@@ -78,7 +92,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "[DBG] q=%ld, n_plugins=%d\n", qsz, n_plugins);
 #endif
 
-    /* Step 2: Load plugin .so and resolve symbols */
+    /* --- Step 2: Load plugin .so and resolve symbols --- */
     plugin_t* chain = (plugin_t*)calloc((size_t)n_plugins, sizeof(plugin_t));
     if (!chain) {
         fprintf(stderr, "[ERR] OOM\n");
@@ -88,7 +102,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < n_plugins; ++i) {
         snprintf(chain[i].name, sizeof(chain[i].name), "%s", argv[2 + i]);
 
-        /* Try output/<name>.so first, then plugins/<name>.so */
+        /* Try output/<name>.so first (per assignment), fallback to plugins/<name>.so */
         char so_paths[2][256];
         snprintf(so_paths[0], sizeof(so_paths[0]), "output/%s.so", chain[i].name);
         snprintf(so_paths[1], sizeof(so_paths[1]), "plugins/%s.so", chain[i].name);
@@ -97,22 +111,16 @@ int main(int argc, char** argv) {
         const char* last_err = NULL;
         for (int attempt = 0; attempt < 2 && !handle; ++attempt) {
 #ifdef DEBUG
-            fprintf(stderr, "[DBG] dlopen %s\n", so_paths[attempt]);
+            fprintf(stderr, "[DBG] loading %s\n", so_paths[attempt]);
 #endif
-            handle = dlopen(so_paths[attempt], RTLD_NOW | RTLD_LOCAL);
-            if (!handle) last_err = dlerror();
+            handle = load_plugin_isolated(so_paths[attempt], &last_err);
         }
 
         chain[i].handle = handle;
         if (!chain[i].handle) {
             fprintf(stderr, "[ERR] dlopen failed: %s\n", last_err ? last_err : "unknown");
             print_usage();
-            /* Cleanup previously initialized plugins */
-            for (int j = i - 1; j >= 0; --j) {
-                const char* ferr = chain[j].fini();
-                if (ferr) fprintf(stderr, "[WARN] fini error (%s): %s\n", chain[j].name, ferr);
-                dlclose(chain[j].handle);
-            }
+            for (int j = 0; j < i; ++j) dlclose(chain[j].handle);
             free(chain);
             return 1;
         }
@@ -126,25 +134,21 @@ int main(int argc, char** argv) {
         if (!chain[i].init || !chain[i].place || !chain[i].wait || !chain[i].fini || !chain[i].attach) {
             fprintf(stderr, "[ERR] dlsym missing in %s\n", chain[i].name);
             print_usage();
-            dlclose(chain[i].handle);
-            for (int j = i - 1; j >= 0; --j) {
-                const char* ferr = chain[j].fini();
-                if (ferr) fprintf(stderr, "[WARN] fini error (%s): %s\n", chain[j].name, ferr);
-                dlclose(chain[j].handle);
-            }
+            for (int j = 0; j <= i; ++j) dlclose(chain[j].handle);
             free(chain);
             return 1;
         }
 
-        /* Step 3: Initialize plugin */
+        /* --- Step 3: Initialize plugin --- */
         const char* err = chain[i].init((int)qsz);
         if (err) {
             fprintf(stderr, "[ERR] %s init: %s\n", chain[i].name, err);
+            /* Gracefully finalize previously initialized plugins */
             for (int j = i - 1; j >= 0; --j) {
-                const char* ferr = chain[j].fini();
-                if (ferr) fprintf(stderr, "[WARN] fini error (%s): %s\n", chain[j].name, ferr);
+                chain[j].fini();
                 dlclose(chain[j].handle);
             }
+            /* Close the failing handle (init failed → no fini) */
             dlclose(chain[i].handle);
             free(chain);
             return 2;
@@ -155,13 +159,13 @@ int main(int argc, char** argv) {
 #endif
     }
 
-    /* Step 4: Attach plugins i -> i+1 */
+    /* --- Step 4: Attach plugins i -> i+1 --- */
     for (int i = 0; i < n_plugins - 1; ++i) {
         chain[i].attach(chain[i+1].place);
     }
 
-    /* Step 5: Read stdin lines (<=1024), strip EOL, forward to first plugin */
-    char buf[1025]; /* 1024 chars + NUL */
+    /* --- Step 5: Read stdin lines (<=1024), strip EOL, forward to first plugin --- */
+    char buf[1025];              /* 1024 chars + NUL */
     int sent_end = 0;
 
     while (fgets(buf, sizeof(buf), stdin)) {
@@ -169,7 +173,7 @@ int main(int argc, char** argv) {
 
         /* Strip '\n' if present */
         if (len > 0 && buf[len-1] == '\n') { buf[--len] = '\0'; }
-        /* Strip trailing '\r' (for CRLF) */
+        /* Also strip trailing '\r' (CRLF inputs) */
         if (len > 0 && buf[len-1] == '\r') { buf[--len] = '\0'; }
 
 #ifdef DEBUG
@@ -191,21 +195,19 @@ int main(int argc, char** argv) {
         sent_end = 1;
     }
 
-    /* Step 6: Wait for plugins to finish (ascending order) */
+    /* --- Step 6: Wait for plugins to finish (ascending order) --- */
     for (int i = 0; i < n_plugins; ++i) {
-        const char* wr = chain[i].wait(); (void)wr;
-        if (wr) fprintf(stderr, "[WARN] wait_finished error (%s): %s\n", chain[i].name, wr);
+        const char* ret = chain[i].wait(); (void)ret; /* barrier only */
     }
 
-    /* Step 7: Cleanup (finalize in reverse order) */
+    /* --- Step 7: Cleanup (finalize in reverse order) --- */
     for (int i = n_plugins - 1; i >= 0; --i) {
-        const char* fr = chain[i].fini();
-        if (fr) fprintf(stderr, "[WARN] fini error (%s): %s\n", chain[i].name, fr);
+        chain[i].fini();
         dlclose(chain[i].handle);
     }
     free(chain);
 
-    /* Step 8: Finalize */
+    /* --- Step 8: Finalize --- */
     printf("Pipeline shutdown complete\n");
     fflush(NULL);
     return 0;

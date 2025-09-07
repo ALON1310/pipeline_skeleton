@@ -1,1 +1,59 @@
-Alon, Bar Shimon, 209149541
+# Modular Multithreaded String Analyzer (C / POSIX)
+
+A plugin-based, multithreaded string-processing pipeline in C. Plugins are loaded at runtime as shared objects (`.so`), each running in its own thread and connected by bounded, thread-safe queues. The program reads lines from `STDIN`; on `<END>` it drains and shuts down gracefully.
+
+**Target:** Ubuntu 24.04 • **Compiler:** gcc-13 • **Libs:** `dl`, `pthread`
+
+---
+
+## Build
+
+```bash
+chmod +x build.sh test.sh
+./build.sh
+
+Artifacts are written to output/:
+output/analyzer
+output/*.so
+
+Usage
+./analyzer <queue_size> <plugin1> <plugin2> ... <pluginN>
+
+Plugins
+| Name         | What it does                           | Example                    |
+| ------------ | -------------------------------------- | -------------------------- |
+| `logger`     | Print `[logger] <text>`                | `hello` → `[logger] hello` |
+| `typewriter` | Print with \~100ms delay per character | `hi` → `[typewriter] hi`   |
+| `uppercaser` | ASCII `a..z` → `A..Z`                  | `He11o` → `HE11O`          |
+| `rotator`    | Rotate right by 1                      | `abcd` → `dabc`            |
+| `flipper`    | Reverse                                | `abcd` → `dcba`            |
+| `expander`   | Insert spaces between characters       | `abc` → `a b c`            |
+
+
+echo -e "hello\n<END>" | ./output/analyzer 10 uppercaser logger
+# [logger] HELLO
+# Pipeline shutdown complete
+
+./output/analyzer 20 uppercaser rotator logger
+
+Testing
+./test.sh
+
+Runs build, functional/integration checks, edge cases, and (if available) Valgrind leak tests.
+
+Project Layout
+.
+├── main.c
+├── build.sh
+├── test.sh
+└── plugins/
+    ├── plugin_common.{c,h}
+    ├── plugin_sdk.h
+    ├── logger.c  uppercaser.c  rotator.c  flipper.c  expander.c  typewriter.c
+    └── sync/
+        ├── monitor.{c,h}
+        └── consumer_producer.{c,h}
+
+Notes
+STDOUT contains only plugin outputs and the final line: Pipeline shutdown complete.
+Lines are read with fgets (≤ 1024 chars), stripping trailing \n (and optional \r).

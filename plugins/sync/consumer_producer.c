@@ -173,13 +173,6 @@ void consumer_producer_signal_finished(consumer_producer_t* q) {
 /* Wait until 'finished' is set. Returns 0 on success, non-zero on error. */
 int consumer_producer_wait_finished(consumer_producer_t* q) {
     if (!q) return -1;
-
-    /* Fast path under the same mutex that protects 'finished' */
-    pthread_mutex_lock(&Q_MUTEX(q));
-    int fin = q->finished;
-    pthread_mutex_unlock(&Q_MUTEX(q));
-    if (fin) return 0;
-
-    /* Otherwise wait on the counting monitor (remembers past signals) */
-    return monitor_wait(&q->finished_monitor);
+    if (q->finished) return 0;
+    return monitor_wait(&q->finished_monitor) == 0 ? 0 : -1;
 }

@@ -1,20 +1,5 @@
-# build outputs
-/test_monitor
-/test_consumer_producer
-/test_busy_wait
-/test_high_freq
-/test_late_put_after_finish
-/test_long_line
-/test_flipper
-/test_rotator
-/test_uppercaser
-/test_pipeline_integration
-/test_shutdown_full_queue
-/output/analyzer
-
-# logs
+/output/
+*.log
+*.o
+*.so
 analyzer.log
-
-# editors
-.vscode/
-.DS_Store
